@@ -4,7 +4,7 @@
 
 ### Added
 
-- **CLI:** `tplinkrouterc6u` console command (`uvx tplinkrouterc6u`, `uv tool install tplinkrouterc6u`) with `discover`, `detect`, `firmware`, `status`, `ipv4`, `ipv6`, `mesh-nodes`, `mesh-clients`, `reservations`, `leases`, `wifi`, `reboot` and `clients`; JSON output.
+- **CLI:** `tplinkrouterc6u` console command (`uvx tplinkrouterc6u`, `uv tool install tplinkrouterc6u`) covering the library's router methods with JSON output: status/info readers (status, mesh, LTE, DSL, QoS, security, USB, speed test, system log, …), on/off toggles that show state when `on`/`off` is omitted (`led`, `smart-connect`, `traffic-monitor`, `device-isolation`, `vpn-client`, `wifi-schedule`, …), and grouped commands for `reservation`, `port-forward`, `block`, `sms`. Commands the detected client lacks exit with code 2. Full reference in the README.
 
 ### Changed
 

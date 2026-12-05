@@ -23,17 +23,120 @@ export TPLINK_PASSWORD=password         # or --password / -p; prompts when omitt
 
 tplinkrouterc6u discover                 # fingerprint without logging in
 tplinkrouterc6u detect                   # log in, print the chosen client + firmware
-tplinkrouterc6u status                   # status and connected devices (JSON)
-tplinkrouterc6u mesh-nodes
+tplinkrouterc6u status                   # status and connected devices
 tplinkrouterc6u wifi guest_2g on
-tplinkrouterc6u reboot --yes
+tplinkrouterc6u led off
+tplinkrouterc6u reservation add AA-BB-CC-DD-EE-FF 192.168.0.50 --comment nas
+tplinkrouterc6u port-forward add web 8080 80 192.168.0.50 --protocol tcp
 tplinkrouterc6u status --client TplinkRouterSG   # skip auto-detection
 tplinkrouterc6u status --safe                    # passive detection, single login attempt
+tplinkrouterc6u status | jq '.devices[].hostname'
 ```
 
-Other commands: `firmware`, `ipv4`, `ipv6`, `mesh-clients`, `reservations`, `leases`, `clients`.
-Global options: `--username/-u` (`$TPLINK_USERNAME`, default `admin`), `--insecure/-k`, `--timeout`, `-v`/`-vv`.
-Output is JSON. Exit code is 1 on connection/login errors and 2 when the router client does not support the command.
+**Options.** Before the command: `--host/-H` (`$TPLINK_HOST`), `--insecure/-k` (skip HTTPS certificate check),
+`--timeout` (seconds, default 30), `-v`/`-vv` (logs to stderr), `--version`.
+After any command that logs in: `--password/-p` (`$TPLINK_PASSWORD`, otherwise prompted), `--username/-u`
+(`$TPLINK_USERNAME`, default `admin`), and either `--client <Class>` (see `clients`) or `--safe`
+(uses `get_client_safe()`). The default is auto-detection via `get_client()`.
+
+**Output.** Results are JSON on stdout. Commands that change something print `{"ok": true}` or the new state.
+The CLI always logs out at the end, since the router allows only one session.
+Exit codes: `0` success, `1` connection/login/router error, `2` the router client does not support the command,
+`130` interrupted.
+
+Not every router supports every command: each one calls the library method listed below and exits with `2`
+when the detected client does not have it. On/off commands show the current state when `on`/`off` is omitted.
+
+| Command | What it does | Library method |
+|---|---|---|
+| **General** | | |
+| `clients` | List client classes for `--client` (no login) | `get_clients()` |
+| `discover` | Fingerprint the router without credentials | `discover()` |
+| `detect` | Show the chosen client class and firmware | `get_firmware()` |
+| `firmware` | Firmware info | `get_firmware()` |
+| `status` | Status and connected devices | `get_status()` |
+| `ipv4` / `ipv6` | IPv4 / IPv6 status | `get_ipv4_status()` / `get_ipv6_status()` |
+| `reboot --yes` | Reboot (requires `--yes`) | `reboot()` |
+| `reboot-schedule [on\|off] [--time 03:00] [--cycle day\|week\|month] [--day D]` | Scheduled reboot (unset options keep their value) | `get_reboot_schedule()` / `set_reboot_schedule()` |
+| `time` | Router time settings | `get_router_time()` |
+| `system-log` | System log | `get_system_log()` |
+| `firmware-update` | Online firmware update info | `get_firmware_update()` |
+| `led [on\|off]` | LEDs | `led_status()` / `set_led()` (RE330: `get_led_status()` / `set_led_status()`) |
+| `led-night-mode [on\|off]` | LED night mode | `led_night_mode_status()` / `set_led_night_mode()` |
+| **Wi-Fi** | | |
+| `wifi <network> on\|off` | Turn a network on/off (`host_2g`, `guest_5g`, `iot_2g`, `host_mlo_6g`, …) | `set_wifi()` |
+| `wifi-info <network>` | Settings of one network | `get_wifi()` |
+| `wifi-networks` | All network settings | `get_wifi_networks()` |
+| `guest-access` | Guest network access settings | `guest_network_access()` |
+| `wps` | WPS state | `wps_status()` |
+| `smart-connect [on\|off]` | Smart Connect | `smart_connect_status()` / `set_smart_connect()` |
+| `wifi-schedule [on\|off]` | Wi-Fi schedule and its off periods | `wifi_schedule_status()` / `set_wifi_schedule()` |
+| `wifi-off-period [--start H] [--end H] [--days mon,tue\|every]` | Change the first off period (whole hours 0-24) | `set_wifi_off_period()` |
+| `wifi-off-period --remove` | Remove the first off period | `remove_wifi_off_period()` |
+| **Clients and mesh** | | |
+| `mesh-nodes` | Mesh nodes | `get_mesh_nodes()` |
+| `mesh-clients` | Clients per mesh access point | `get_mesh_clients()` |
+| `clients-per-band` | Client count per band | `get_clients_per_band()` |
+| `connected-devices` | Connected devices (WDR) | `get_clients()` |
+| `device-isolation [on\|off]` | Device isolation | `get_device_isolation()` / `set_device_isolation()` |
+| **DHCP** | | |
+| `leases` | DHCP leases | `get_ipv4_dhcp_leases()` (C80 / RE330: `get_dhcp_leases()`) |
+| `dhcp-server on\|off` | DHCP server | `set_ipv4_dhcps()` |
+| `reservation list` | Address reservations | `get_ipv4_reservations()` |
+| `reservation info` | Reservations with DHCP pool info | `get_ipv4_reservations_info()` |
+| `reservation add <mac> <ip> [--comment T] [--disable] [--no-verify]` | Add a reservation | `add_ipv4_reservation()` |
+| `reservation update <mac> [--mac M] [--ip I] [--comment T] [--enable\|--disable] [--no-verify]` | Update a reservation | `update_ipv4_reservation()` |
+| `reservation delete <mac> [--no-verify]` | Delete a reservation | `delete_ipv4_reservation()` |
+| **Port forwarding** | | |
+| `port-forward list` | Rules | `get_ipv4_port_forwards()` |
+| `port-forward add <name> <ext-port> <int-port> <ip> [--protocol tcp\|udp\|all] [--disable]` | Add a rule (ports may be `start-end`) | `add_ipv4_port_forward()` |
+| `port-forward update <name> [--new-name N] [--external-port P] [--internal-port P] [--ip I] [--protocol P] [--enable\|--disable]` | Update a rule | `update_ipv4_port_forward()` |
+| `port-forward delete <name>` | Delete a rule | `delete_ipv4_port_forward()` |
+| **Access control and security** | | |
+| `access-control [on\|off] [--mode blacklist\|whitelist]` | Access control | `get_access_control()` / `set_access_control()` |
+| `block list` | Blocked devices | `get_blocked_devices()` |
+| `block add <mac> [--name N]` | Block a device | `block_device()` |
+| `block remove <mac>` | Unblock a device | `unblock_device()` |
+| `security` | Firewall settings | `get_security_settings()` |
+| `homecare` | HomeCare status | `get_homecare_status()` |
+| `blocked-threats` | Threats blocked by HomeCare | `get_blocked_threats()` |
+| `ip-mac-binding` | IP & MAC binding | `get_ip_mac_binding()` |
+| **WAN and traffic** | | |
+| `ewan on\|off` | Connect / disconnect Ethernet WAN | `set_ewan_connect()` |
+| `pppoe connect\|disconnect` | PPPoE (XDR) | `pppoe_connect()` / `pppoe_disconnect()` |
+| `dsl` | DSL status | `get_dsl_status()` |
+| `wan-speed` | Current WAN throughput | `get_wan_speed()` |
+| `wan-port-speed` | WAN port link speed | `get_wan_port_speed()` |
+| `speed-test [start]` | Last speed test result, or start one | `get_speed_test()` / `start_speed_test()` |
+| `daily-traffic` | Daily traffic | `get_daily_traffic()` |
+| `traffic-monitor [on\|off]` | Traffic Monitor | `traffic_monitor_status()` / `set_traffic_monitor()` |
+| `qos` | QoS settings | `get_qos()` |
+| `nat-boost` | NAT boost state | `nat_boost_status()` |
+| `ports` | Ethernet port status | `get_port_status()` |
+| `port-modes` | Ethernet port modes | `get_port_modes()` |
+| **VPN** | | |
+| `vpn` | VPN server status | `get_vpn_status()` |
+| `vpn openvpn\|pptp\|ipsec on\|off` | Turn a VPN server type on/off | `set_vpn()` |
+| `vpn-server` | VPN server settings | `get_vpn_server_settings()` |
+| `vpn-client [on\|off]` | VPN client | `get_vpn_client_status()` / `set_vpn_client()` |
+| `vpn-client-server <id> on\|off` | Enable a VPN client server profile | `set_vpn_client_server()` |
+| `vpn-client-device <mac> on\|off` | Route a device through the VPN client | `set_vpn_client_device()` |
+| **LTE** | | |
+| `lte` | LTE status | `get_lte_status()` |
+| `lte-cells` | Serving cells | `get_lte_serving_cells()` |
+| `sms list` | Received messages | `get_sms()` |
+| `sms send <number> <message>` | Send a message | `send_sms()` |
+| `sms read <id>` | Mark a message as read | `set_sms_read()` |
+| `sms delete <id>` | Delete a message | `delete_sms()` |
+| `ussd <code>` | Send a USSD code, e.g. `*100#` | `send_ussd()` |
+| **USB** | | |
+| `usb-storage` | USB storage devices | `get_usb_storage()` |
+| `usb-sharing` | USB sharing settings | `get_usb_sharing()` |
+| `print-server` | Print server state | `print_server_status()` |
+| **Extenders and switches** | | |
+| `repeater` | Range extender status (RE813XE) | `get_repeater_status()` |
+| `switch-info` / `switch-ip` | Switch device info / IP settings (SG108E) | `device_info()` / `ip_settings()` |
+| `switch-ports` / `switch-port-stats` | Switch port settings / statistics (SG108E) | `port_settings()` / `port_stats()` |
 
 ## Dependencies
  - [requests](https://pypi.org/project/requests/)

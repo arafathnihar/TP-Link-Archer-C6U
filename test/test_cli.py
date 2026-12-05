@@ -1,17 +1,32 @@
 import json
+import re
+from datetime import datetime
 from ipaddress import IPv4Address
+from pathlib import Path
 from unittest import TestCase, main
 from unittest.mock import patch
 
 from macaddress import EUI48
 
-from tplinkrouterc6u import Connection, Device, Firmware, Status
-from tplinkrouterc6u.cli import main as cli_main, to_jsonable
+from tplinkrouterc6u import SMS, VPN, Connection, Device, Firmware, Status
+from tplinkrouterc6u.cli import READ_COMMANDS, TOGGLE_COMMANDS, build_parser, main as cli_main, to_jsonable
 
 
 class FakeRouter:
-    def __init__(self):
+    """Records calls; only has the methods a test gives it."""
+
+    def __init__(self, **methods):
         self.calls = []
+        for name, value in methods.items():
+            setattr(self, name, self._recorder(name, value))
+
+    def _recorder(self, name, value):
+        def method(*args, **kwargs):
+            self.calls.append((name, args, kwargs))
+            if isinstance(value, Exception):
+                raise value
+            return value(*args, **kwargs) if callable(value) else value
+        return method
 
     def authorize(self):
         self.calls.append('authorize')
@@ -22,14 +37,19 @@ class FakeRouter:
     def get_firmware(self):
         return Firmware('1.0', 'Archer C6U', '1.2.3')
 
-    def set_wifi(self, wifi, enable):
-        self.calls.append(('set_wifi', wifi, enable))
-
-    def get_ipv6_status(self):
-        raise NotImplementedError()
-
 
 class TestCli(TestCase):
+    def run_cli(self, argv, router):
+        with patch('tplinkrouterc6u.cli.TplinkRouterProvider.get_client', return_value=router), \
+                patch('sys.stdout') as out, patch('sys.stderr') as err:
+            code = cli_main(['-H', '192.168.0.1'] + argv + ['-p', 'pw'])
+        printed = ''.join(c.args[0] for c in out.write.call_args_list)
+        self.stderr = ''.join(c.args[0] for c in err.write.call_args_list)
+        return code, json.loads(printed) if printed else None
+
+    def named_calls(self, router):
+        return [c for c in router.calls if isinstance(c, tuple)]
+
     def test_to_jsonable_uses_public_properties(self):
         status = Status()
         status._lan_macaddr = EUI48('AA-BB-CC-DD-EE-FF')
@@ -42,38 +62,141 @@ class TestCli(TestCase):
         self.assertNotIn('_lan_macaddr', data)
         self.assertEqual(data['devices'][0]['type'], 'host_5g')
         self.assertEqual(data['devices'][0]['macaddr'], '11-22-33-44-55-66')
-        json.dumps(data)
-
-    def _run(self, argv, router):
-        with patch('tplinkrouterc6u.cli.TplinkRouterProvider.get_client', return_value=router), \
-                patch('sys.stdout') as out:
-            code = cli_main(['-H', '192.168.0.1'] + argv + ['-p', 'pw'])
-        printed = ''.join(c.args[0] for c in out.write.call_args_list)
-        return code, printed
 
     def test_firmware_logs_in_and_out(self):
         router = FakeRouter()
-        code, printed = self._run(['firmware'], router)
+        code, data = self.run_cli(['firmware'], router)
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(printed)['model'], 'Archer C6U')
+        self.assertEqual(data['model'], 'Archer C6U')
         self.assertEqual(router.calls, ['authorize', 'logout'])
+
+    def test_unsupported_method_exits_2_and_logs_out(self):
+        router = FakeRouter(get_ipv6_status=NotImplementedError())
+        code, _ = self.run_cli(['ipv6'], router)
+        self.assertEqual(code, 2)
+        self.assertEqual(router.calls[-1], 'logout')
+        code, _ = self.run_cli(['qos'], FakeRouter())  # method missing on this client
+        self.assertEqual(code, 2)
+        self.assertIn('not supported', self.stderr)
+
+    def test_leases_falls_back_to_get_dhcp_leases(self):
+        router = FakeRouter(get_dhcp_leases=[])
+        code, data = self.run_cli(['leases'], router)
+        self.assertEqual((code, data), (0, []))
+
+    def test_bool_reader_is_wrapped(self):
+        code, data = self.run_cli(['wps'], FakeRouter(wps_status=True))
+        self.assertEqual(data, {'enabled': True})
+
+    def test_toggle_show_and_set(self):
+        router = FakeRouter(get_led_status=False, set_led_status=None)
+        self.assertEqual(self.run_cli(['led'], router), (0, {'enabled': False}))
+        self.assertEqual(self.run_cli(['led', 'on'], router), (0, {'enabled': True}))
+        self.assertIn(('set_led_status', (True,), {}), router.calls)
+
+    def test_set_only_toggle_needs_state(self):
+        with self.assertRaises(SystemExit):
+            self.run_cli(['dhcp-server'], FakeRouter())
+        router = FakeRouter(set_ipv4_dhcps=None)
+        self.assertEqual(self.run_cli(['dhcp-server', 'off'], router), (0, {'enabled': False}))
 
     def test_wifi(self):
-        router = FakeRouter()
-        code, _ = self._run(['wifi', 'guest_2g', 'on'], router)
+        router = FakeRouter(set_wifi=None)
+        code, _ = self.run_cli(['wifi', 'guest_2g', 'on'], router)
         self.assertEqual(code, 0)
-        self.assertIn(('set_wifi', Connection.GUEST_2G, True), router.calls)
+        self.assertIn(('set_wifi', (Connection.GUEST_2G, True), {}), router.calls)
 
-    def test_not_implemented(self):
-        router = FakeRouter()
-        with patch('sys.stderr'):
-            code, _ = self._run(['ipv6'], router)
-        self.assertEqual(code, 2)
-        self.assertEqual(router.calls, ['authorize', 'logout'])
+    def test_reservation_add_and_update(self):
+        router = FakeRouter(add_ipv4_reservation=None, update_ipv4_reservation=None)
+        self.assertEqual(self.run_cli(['reservation', 'add', 'AA-BB-CC-DD-EE-FF', '192.168.0.5',
+                                       '--comment', 'nas'], router), (0, {'ok': True}))
+        self.run_cli(['reservation', 'update', 'AA-BB-CC-DD-EE-FF', '--ip', '192.168.0.6', '--disable'], router)
+        self.assertEqual(self.named_calls(router), [
+            ('add_ipv4_reservation', ('AA-BB-CC-DD-EE-FF', '192.168.0.5'),
+             {'comment': 'nas', 'enable': True, 'verify': True}),
+            ('update_ipv4_reservation', ('AA-BB-CC-DD-EE-FF',),
+             {'macaddr': None, 'ipaddr': '192.168.0.6', 'comment': None, 'enable': False, 'verify': True}),
+        ])
+
+    def test_port_forward_add(self):
+        router = FakeRouter(add_ipv4_port_forward=None)
+        self.run_cli(['port-forward', 'add', 'web', '8080', '80', '192.168.0.10', '--protocol', 'udp'], router)
+        self.assertEqual(self.named_calls(router), [
+            ('add_ipv4_port_forward', ('web', '8080', '80', '192.168.0.10'), {'protocol': 'UDP', 'enable': True})])
+
+    def test_block(self):
+        router = FakeRouter(block_device=None, unblock_device=None)
+        self.run_cli(['block', 'add', 'AA-BB-CC-DD-EE-FF', '--name', 'tv'], router)
+        self.run_cli(['block', 'remove', 'AA-BB-CC-DD-EE-FF'], router)
+        self.assertEqual([c[0] for c in self.named_calls(router)], ['block_device', 'unblock_device'])
+
+    def test_access_control(self):
+        router = FakeRouter(get_access_control={'enable': True}, set_access_control=None)
+        self.assertEqual(self.run_cli(['access-control'], router), (0, {'enable': True}))
+        self.run_cli(['access-control', '--mode', 'whitelist'], router)
+        self.assertIn(('set_access_control', (), {'enable': None, 'mode': 'whitelist'}), router.calls)
+
+    def test_vpn(self):
+        router = FakeRouter(get_vpn_status={'openvpn_enable': False}, set_vpn=None)
+        self.assertEqual(self.run_cli(['vpn'], router), (0, {'openvpn_enable': False}))
+        self.assertEqual(self.run_cli(['vpn', 'openvpn', 'on'], router), (0, {'vpn': 'openvpn', 'enabled': True}))
+        self.assertIn(('set_vpn', (VPN.OPEN_VPN, True), {}), router.calls)
+        with self.assertRaises(SystemExit):
+            self.run_cli(['vpn', 'openvpn'], router)
+
+    def test_sms_by_id(self):
+        messages = [SMS(1, '+100', 'a', datetime(2026, 1, 1), True), SMS(2, '+200', 'b', datetime(2026, 1, 2), True)]
+        router = FakeRouter(get_sms=messages, set_sms_read=None, delete_sms=None)
+        code, data = self.run_cli(['sms', 'list'], router)
+        self.assertEqual(data[1]['received_at'], '2026-01-02T00:00:00')
+        self.run_cli(['sms', 'read', '2'], router)
+        self.assertIn(('set_sms_read', (messages[1],), {}), router.calls)
+        code, _ = self.run_cli(['sms', 'delete', '9'], router)
+        self.assertEqual(code, 1)
+        self.assertIn('SMS not found', self.stderr)
+
+    def test_ussd(self):
+        router = FakeRouter(send_ussd='Balance: 5')
+        self.assertEqual(self.run_cli(['ussd', '*100#'], router), (0, {'response': 'Balance: 5'}))
+
+    def test_wifi_off_period(self):
+        router = FakeRouter(set_wifi_off_period=None, remove_wifi_off_period=None)
+        self.run_cli(['wifi-off-period', '--start', '23', '--end', '7', '--days', 'mon,Tue'], router)
+        self.run_cli(['wifi-off-period', '--remove'], router)
+        self.assertEqual(self.named_calls(router), [
+            ('set_wifi_off_period', (), {'start': 23, 'end': 7, 'days': ['mon', 'tue']}),
+            ('remove_wifi_off_period', (), {}),
+        ])
+        with self.assertRaises(SystemExit):
+            self.run_cli(['wifi-off-period', '--days', 'funday'], router)
+
+    def test_reboot_schedule(self):
+        router = FakeRouter(get_reboot_schedule={'enable': False}, set_reboot_schedule=None)
+        self.assertEqual(self.run_cli(['reboot-schedule'], router), (0, {'enable': False}))
+        self.run_cli(['reboot-schedule', 'on', '--time', '03:00'], router)
+        self.assertIn(('set_reboot_schedule', (True,), {'time': '03:00', 'cycle': None, 'day': None}), router.calls)
 
     def test_reboot_requires_yes(self):
         with self.assertRaises(SystemExit):
-            self._run(['reboot'], FakeRouter())
+            self.run_cli(['reboot'], FakeRouter(reboot=None))
+
+    def test_every_referenced_method_exists_in_some_client(self):
+        source = '\n'.join(p.read_text() for p in Path(__file__).parent.parent.glob('tplinkrouterc6u/client*/**/*.py'))
+        source += Path(__file__).parent.parent.joinpath('tplinkrouterc6u/client_abstract.py').read_text()
+        defined = set(re.findall(r'def (\w+)\(', source))
+        names = []
+        for _, _, methods in READ_COMMANDS:
+            names += [methods] if isinstance(methods, str) else list(methods)
+        for _, _, getters, setters in TOGGLE_COMMANDS:
+            for m in (getters, setters):
+                if m is not None:
+                    names += [m] if isinstance(m, str) else list(m)
+        self.assertEqual([n for n in names if n not in defined], [])
+
+    def test_every_command_documented_in_readme(self):
+        readme = Path(__file__).parent.parent.joinpath('README.md').read_text()
+        commands = build_parser()._subparsers._group_actions[0].choices
+        self.assertEqual([c for c in commands if '`{}'.format(c) not in readme], [])
 
 
 if __name__ == '__main__':
