@@ -8,6 +8,33 @@ Python package for API access and management for TP-Link and Mercusys Routers. S
 ## Installation
 `pip install tplinkrouterc6u`
 
+## Command-line tool
+The package ships a `tplinkrouterc6u` command. Run it without installing via [uv](https://docs.astral.sh/uv/):
+
+```bash
+uvx tplinkrouterc6u --help
+# or install it as a tool
+uv tool install tplinkrouterc6u
+```
+
+```bash
+export TPLINK_HOST=http://192.168.0.1   # or --host / -H
+export TPLINK_PASSWORD=password         # or --password / -p; prompts when omitted
+
+tplinkrouterc6u discover                 # fingerprint without logging in
+tplinkrouterc6u detect                   # log in, print the chosen client + firmware
+tplinkrouterc6u status                   # status and connected devices (JSON)
+tplinkrouterc6u mesh-nodes
+tplinkrouterc6u wifi guest_2g on
+tplinkrouterc6u reboot --yes
+tplinkrouterc6u status --client TplinkRouterSG   # skip auto-detection
+tplinkrouterc6u status --safe                    # passive detection, single login attempt
+```
+
+Other commands: `firmware`, `ipv4`, `ipv6`, `mesh-clients`, `reservations`, `leases`, `clients`.
+Global options: `--username/-u` (`$TPLINK_USERNAME`, default `admin`), `--insecure/-k`, `--timeout`, `-v`/`-vv`.
+Output is JSON. Exit code is 1 on connection/login errors and 2 when the router client does not support the command.
+
 ## Dependencies
  - [requests](https://pypi.org/project/requests/)
  - [pycryptodome](https://pypi.org/project/pycryptodome/)

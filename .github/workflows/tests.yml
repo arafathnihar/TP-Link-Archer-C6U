@@ -8,7 +8,7 @@ on:
       - "tplinkrouterc6u/**"
       - "test/**"
       - "requirements.txt"
-      - "setup.py"
+      - "pyproject.toml"
       - ".flake8"
   push:
     branches:
@@ -18,7 +18,7 @@ on:
       - "tplinkrouterc6u/**"
       - "test/**"
       - "requirements.txt"
-      - "setup.py"
+      - "pyproject.toml"
       - ".flake8"
 
 jobs:

@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **CLI:** `tplinkrouterc6u` console command (`uvx tplinkrouterc6u`, `uv tool install tplinkrouterc6u`) with `discover`, `detect`, `firmware`, `status`, `ipv4`, `ipv6`, `mesh-nodes`, `mesh-clients`, `reservations`, `leases`, `wifi`, `reboot` and `clients`; JSON output.
+
+### Changed
+
+- Packaging moved from `setup.py` to `pyproject.toml`; the `test` package is no longer shipped in the wheel.
+
 ## [5.45.0] - 2026-12-04
 
 ### Added
