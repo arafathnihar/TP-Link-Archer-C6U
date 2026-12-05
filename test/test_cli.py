@@ -262,6 +262,13 @@ class TestCli(TestCase):
             self.run_cli(['status'], FakeRouter())
         self.assertIn('no secure OS keyring', str(ctx.exception))
 
+    def test_host_defaults_to_192_168_0_1(self):
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(build_parser().parse_args(['status']).host, 'http://192.168.0.1')
+        with patch.dict('os.environ', {'TPLINK_HOST': 'http://192.168.1.1'}):
+            self.assertEqual(build_parser().parse_args(['status']).host, 'http://192.168.1.1')
+        self.assertEqual(build_parser().parse_args(['-H', '10.0.0.1', 'status']).host, '10.0.0.1')
+
     def test_every_referenced_method_exists_in_some_client(self):
         source = '\n'.join(p.read_text() for p in Path(__file__).parent.parent.glob('tplinkrouterc6u/client*/**/*.py'))
         source += Path(__file__).parent.parent.joinpath('tplinkrouterc6u/client_abstract.py').read_text()

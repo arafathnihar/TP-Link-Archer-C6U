@@ -32,6 +32,7 @@ from tplinkrouterc6u.provider import TplinkRouterProvider
 
 PROG = 'tplinkrouterc6u'
 KEYRING_SERVICE = PROG
+DEFAULT_HOST = 'http://192.168.0.1'
 ON_OFF = ('on', 'off')
 VPN_TYPES = {'openvpn': VPN.OPEN_VPN, 'pptp': VPN.PPTP_VPN, 'ipsec': VPN.IPSEC}
 WIFI_CONNECTIONS = [c.value for c in Connection if c not in (Connection.WIRED, Connection.UNKNOWN)]
@@ -480,8 +481,8 @@ TOGGLE_COMMANDS = [
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=PROG, description='TP-Link / Mercusys router command-line client.')
     parser.add_argument('--version', action='version', version='%(prog)s ' + _version())
-    parser.add_argument('--host', '-H', default=os.environ.get('TPLINK_HOST'),
-                        help='router URL or IP, e.g. http://192.168.0.1 (default: $TPLINK_HOST)')
+    parser.add_argument('--host', '-H', default=os.environ.get('TPLINK_HOST', DEFAULT_HOST),
+                        help='router URL or IP (default: $TPLINK_HOST, otherwise {})'.format(DEFAULT_HOST))
     parser.add_argument('--insecure', '-k', action='store_true', help='do not verify the HTTPS certificate')
     parser.add_argument('--timeout', type=int, default=30, help='request timeout in seconds (default: 30)')
     parser.add_argument('--verbose', '-v', action='count', default=0, help='log progress (-vv for debug)')
@@ -658,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
         print('warning: TPLINK_PASSWORD is ignored; the password comes only from the OS keyring '
               '(`{} login`) or a prompt'.format(PROG), file=sys.stderr)
     if args.needs_host and not args.host:
-        parser.error('--host is required (or set TPLINK_HOST)')
+        parser.error('--host is empty (check TPLINK_HOST)')
 
     command = ' '.join(filter(None, [args.command, getattr(args, 'action', None)]))
     try:

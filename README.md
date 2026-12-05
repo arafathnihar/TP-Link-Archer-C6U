@@ -9,16 +9,26 @@ Python package for API access and management for TP-Link and Mercusys Routers. S
 `pip install tplinkrouterc6u`
 
 ## Command-line tool
-The package ships a `tplinkrouterc6u` command. Run it without installing via [uv](https://docs.astral.sh/uv/):
+The package ships a `tplinkrouterc6u` command. Install it with [uv](https://docs.astral.sh/uv/) from GitHub:
 
 ```bash
-uvx tplinkrouterc6u --help
-# or install it as a tool
-uv tool install tplinkrouterc6u
+uv tool install git+https://github.com/arafathnihar/TP-Link-Archer-C6U
+# a specific branch, tag or commit
+uv tool install git+https://github.com/arafathnihar/TP-Link-Archer-C6U@main
+# or run it once without installing
+uvx --from git+https://github.com/arafathnihar/TP-Link-Archer-C6U tplinkrouterc6u --help
 ```
 
+Update with `uv tool upgrade tplinkrouterc6u` (or `uv tool install --force git+https://…` to rebuild from the
+latest commit), and remove with `uv tool uninstall tplinkrouterc6u`. The command is installed to
+`~/.local/bin`; if it is not found, run `uv tool update-shell` and open a new terminal.
+
+From a local checkout: `uv tool install .` (add `--editable` to pick up code changes without reinstalling).
+
+Once released on PyPI: `uvx tplinkrouterc6u --help` or `uv tool install tplinkrouterc6u`.
+
 ```bash
-export TPLINK_HOST=http://192.168.0.1   # or --host / -H
+# the router is http://192.168.0.1 by default; otherwise: export TPLINK_HOST=http://192.168.1.1 or use -H
 
 tplinkrouterc6u login                    # prompt for the password, check it, save it in the OS keyring
 tplinkrouterc6u discover                 # fingerprint without logging in
@@ -50,7 +60,7 @@ ignored, so the password never appears in shell history, the process list or the
 For the rest of the session's traffic, turn on "Local Management via HTTPS" in the router and use
 `-H https://…` (add `-k` for the router's self-signed certificate).
 
-**Options.** Before the command: `--host/-H` (`$TPLINK_HOST`), `--insecure/-k` (skip HTTPS certificate check),
+**Options.** Before the command: `--host/-H` (default `$TPLINK_HOST`, otherwise `http://192.168.0.1`), `--insecure/-k` (skip HTTPS certificate check),
 `--timeout` (seconds, default 30), `-v`/`-vv` (logs to stderr), `--version`.
 After any command that logs in: `--username/-u` (`$TPLINK_USERNAME`, default `admin`), and either
 `--client <Class>` (see `clients`) or `--safe` (uses `get_client_safe()`). The default is auto-detection via
