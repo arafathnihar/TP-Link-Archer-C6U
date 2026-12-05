@@ -6,9 +6,10 @@ from pathlib import Path
 from unittest import TestCase, main
 from unittest.mock import patch
 
+from keyring.errors import PasswordDeleteError
 from macaddress import EUI48
 
-from tplinkrouterc6u import SMS, VPN, Connection, Device, Firmware, Status
+from tplinkrouterc6u import ClientException, SMS, VPN, Connection, Device, Firmware, Status
 from tplinkrouterc6u.cli import READ_COMMANDS, TOGGLE_COMMANDS, build_parser, main as cli_main, to_jsonable
 
 
@@ -38,11 +39,34 @@ class FakeRouter:
         return Firmware('1.0', 'Archer C6U', '1.2.3')
 
 
+class MemoryKeyring:
+    def __init__(self, entries=None):
+        self.entries = dict(entries or {})
+
+    def get_password(self, service, account):
+        return self.entries.get((service, account))
+
+    def set_password(self, service, account, password):
+        self.entries[(service, account)] = password
+
+    def delete_password(self, service, account):
+        if self.entries.pop((service, account), None) is None:
+            raise PasswordDeleteError()
+
+
+class PlaintextKeyring(MemoryKeyring):
+    pass
+
+
 class TestCli(TestCase):
+    def setUp(self):
+        self.keyring = MemoryKeyring({('tplinkrouterc6u', 'admin@192.168.0.1'): 'pw'})
+
     def run_cli(self, argv, router):
         with patch('tplinkrouterc6u.cli.TplinkRouterProvider.get_client', return_value=router), \
+                patch('tplinkrouterc6u.cli.keyring.get_keyring', return_value=self.keyring), \
                 patch('sys.stdout') as out, patch('sys.stderr') as err:
-            code = cli_main(['-H', '192.168.0.1'] + argv + ['-p', 'pw'])
+            code = cli_main(['-H', '192.168.0.1'] + argv)
         printed = ''.join(c.args[0] for c in out.write.call_args_list)
         self.stderr = ''.join(c.args[0] for c in err.write.call_args_list)
         return code, json.loads(printed) if printed else None
@@ -179,6 +203,64 @@ class TestCli(TestCase):
     def test_reboot_requires_yes(self):
         with self.assertRaises(SystemExit):
             self.run_cli(['reboot'], FakeRouter(reboot=None))
+
+    def test_password_comes_from_keyring(self):
+        with patch('tplinkrouterc6u.cli.TplinkRouterProvider.get_client', return_value=FakeRouter()) as get_client, \
+                patch('tplinkrouterc6u.cli.keyring.get_keyring', return_value=self.keyring), patch('sys.stdout'):
+            cli_main(['-H', 'https://192.168.0.1/', 'firmware'])
+        self.assertEqual(get_client.call_args.args[:3], ('https://192.168.0.1/', 'pw', 'admin'))
+
+    def test_password_option_and_env_are_not_accepted(self):
+        with self.assertRaises(SystemExit), patch('sys.stderr'):
+            build_parser().parse_args(['-H', 'x', 'status', '-p', 'pw'])
+        self.keyring.entries.clear()
+        with patch.dict('os.environ', {'TPLINK_PASSWORD': 'pw'}), patch('sys.stdin') as stdin, \
+                self.assertRaises(SystemExit) as ctx:
+            stdin.isatty.return_value = False
+            self.run_cli(['status'], FakeRouter())
+        self.assertIn('login', str(ctx.exception))
+
+    def test_missing_password_prompts_in_terminal(self):
+        self.keyring.entries.clear()
+        with patch('sys.stdin') as stdin, patch('tplinkrouterc6u.cli.getpass.getpass', return_value='typed'), \
+                patch('tplinkrouterc6u.cli.TplinkRouterProvider.get_client', return_value=FakeRouter()) as get_client, \
+                patch('tplinkrouterc6u.cli.keyring.get_keyring', return_value=self.keyring), \
+                patch('sys.stdout'), patch('sys.stderr'):
+            stdin.isatty.return_value = True
+            cli_main(['-H', '192.168.0.1', 'firmware'])
+        self.assertEqual(get_client.call_args.args[1], 'typed')
+        self.assertEqual(self.keyring.entries, {})  # a prompted password is not saved
+
+    def test_login_verifies_then_saves(self):
+        self.keyring.entries.clear()
+        router = FakeRouter()
+        with patch('sys.stdin') as stdin, patch('tplinkrouterc6u.cli.getpass.getpass', return_value='secret'):
+            stdin.isatty.return_value = True
+            code, data = self.run_cli(['login', '-u', 'user'], router)
+        self.assertEqual(code, 0)
+        self.assertEqual(router.calls, ['authorize', 'logout'])
+        self.assertEqual(self.keyring.entries, {('tplinkrouterc6u', 'user@192.168.0.1'): 'secret'})
+
+    def test_login_does_not_save_a_wrong_password(self):
+        self.keyring.entries.clear()
+        router = FakeRouter()
+        router.authorize = lambda: (_ for _ in ()).throw(ClientException('bad password'))
+        with patch('sys.stdin') as stdin, patch('tplinkrouterc6u.cli.getpass.getpass', return_value='wrong'):
+            stdin.isatty.return_value = True
+            code, _ = self.run_cli(['login'], router)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.keyring.entries, {})
+
+    def test_forget(self):
+        self.assertEqual(self.run_cli(['forget'], FakeRouter()), (0, {'deleted': 'admin@192.168.0.1'}))
+        self.assertEqual(self.keyring.entries, {})
+        self.assertEqual(self.run_cli(['forget'], FakeRouter())[0], 1)
+
+    def test_insecure_keyring_is_refused(self):
+        self.keyring = PlaintextKeyring({('tplinkrouterc6u', 'admin@192.168.0.1'): 'pw'})
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_cli(['status'], FakeRouter())
+        self.assertIn('no secure OS keyring', str(ctx.exception))
 
     def test_every_referenced_method_exists_in_some_client(self):
         source = '\n'.join(p.read_text() for p in Path(__file__).parent.parent.glob('tplinkrouterc6u/client*/**/*.py'))

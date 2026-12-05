@@ -5,10 +5,12 @@
 ### Added
 
 - **CLI:** `tplinkrouterc6u` console command (`uvx tplinkrouterc6u`, `uv tool install tplinkrouterc6u`) covering the library's router methods with JSON output: status/info readers (status, mesh, LTE, DSL, QoS, security, USB, speed test, system log, …), on/off toggles that show state when `on`/`off` is omitted (`led`, `smart-connect`, `traffic-monitor`, `device-isolation`, `vpn-client`, `wifi-schedule`, …), and grouped commands for `reservation`, `port-forward`, `block`, `sms`. Commands the detected client lacks exit with code 2. Full reference in the README.
+- **CLI:** the router password comes only from the OS keyring (`tplinkrouterc6u login` checks it with one login and saves it; `forget` deletes it) or a hidden terminal prompt. No `--password` option; `TPLINK_PASSWORD` is ignored. Plaintext or missing keyring backends are refused.
 
 ### Changed
 
 - Packaging moved from `setup.py` to `pyproject.toml`; the `test` package is no longer shipped in the wheel.
+- New required dependency: `keyring`.
 
 ## [5.45.0] - 2026-12-04
 

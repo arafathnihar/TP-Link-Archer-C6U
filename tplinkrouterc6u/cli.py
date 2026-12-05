@@ -18,6 +18,8 @@ from ipaddress import IPv4Address, IPv6Address
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Callable, Sequence
 
+import keyring
+from keyring.errors import KeyringError, PasswordDeleteError
 from macaddress import EUI48
 from requests.exceptions import RequestException
 
@@ -29,6 +31,7 @@ from tplinkrouterc6u.discovery import DetectionError
 from tplinkrouterc6u.provider import TplinkRouterProvider
 
 PROG = 'tplinkrouterc6u'
+KEYRING_SERVICE = PROG
 ON_OFF = ('on', 'off')
 VPN_TYPES = {'openvpn': VPN.OPEN_VPN, 'pptp': VPN.PPTP_VPN, 'ipsec': VPN.IPSEC}
 WIFI_CONNECTIONS = [c.value for c in Connection if c not in (Connection.WIRED, Connection.UNKNOWN)]
@@ -82,20 +85,59 @@ def _print(value: Any) -> None:
 
 # --- router session -----------------------------------------------------------
 
+def _keyring_account(host: str, username: str) -> str:
+    """Keyring account for a router: ``user@host`` with the scheme and trailing slash dropped."""
+    for scheme in ('http://', 'https://'):
+        if host.startswith(scheme):
+            host = host[len(scheme):]
+    return '{}@{}'.format(username, host.rstrip('/'))
+
+
+def _insecure_backends(backend) -> list[str]:
+    """Names of keyring backends that would leave the password unencrypted or not store it at all."""
+    backends = getattr(backend, 'backends', None)
+    if backends is not None:  # ChainerBackend: check every backend it would use
+        return [name for b in backends for name in _insecure_backends(b)]
+    name = '{}.{}'.format(type(backend).__module__, type(backend).__name__)
+    insecure = (name.startswith(('keyring.backends.fail', 'keyring.backends.null'))
+                or 'plaintext' in name.lower())
+    return [name] if insecure else []
+
+
+def _secure_keyring():
+    backend = keyring.get_keyring()
+    bad = _insecure_backends(backend)
+    if bad or getattr(backend, 'backends', None) == []:
+        raise SystemExit('error: no secure OS keyring is available (found {}). Install and unlock one '
+                         '(GNOME Keyring / KWallet on Linux, Keychain on macOS, Credential Manager on '
+                         'Windows).'.format(', '.join(bad) or 'none'))
+    return backend
+
+
+def _prompt_password(prompt: str = 'Router password: ') -> str:
+    if not sys.stdin.isatty():
+        raise SystemExit('error: no password saved for this router; run `{} login` in a terminal'.format(PROG))
+    password = getpass.getpass(prompt)
+    if not password:
+        raise SystemExit('error: empty password')
+    return password
+
+
 def _resolve_password(args: argparse.Namespace) -> str:
-    if args.password is not None:
-        return args.password
-    env = os.environ.get('TPLINK_PASSWORD')
-    if env:
-        return env
-    if sys.stdin.isatty():
-        return getpass.getpass('Router password: ')
-    raise SystemExit('error: no password given (use --password, TPLINK_PASSWORD or an interactive terminal)')
+    """Password from the OS keyring, otherwise a hidden prompt; never from argv or the environment."""
+    password = _secure_keyring().get_password(KEYRING_SERVICE, _keyring_account(args.host, args.username))
+    if password is not None:
+        return password
+    password = _prompt_password()
+    print('tip: run `{} login` to save it in the OS keyring'.format(PROG), file=sys.stderr)
+    return password
 
 
-def _make_router(args: argparse.Namespace, logger: logging.Logger | None) -> tuple[AbstractRouter, bool]:
+def _make_router(args: argparse.Namespace, logger: logging.Logger | None,
+                 password: str | None = None) -> tuple[AbstractRouter, bool]:
     """Return (router, already_authorized)."""
-    password = _resolve_password(args)
+    if password is None:
+        password = _resolve_password(args)
     verify_ssl = not args.insecure
     if args.client:
         cls = TplinkRouterProvider.get_clients().get(args.client)
@@ -109,6 +151,31 @@ def _make_router(args: argparse.Namespace, logger: logging.Logger | None) -> tup
     router = TplinkRouterProvider.get_client(args.host, password, args.username, logger, verify_ssl, args.timeout)
     # get_client() returns TplinkC1200Router only after a successful login; every other client still needs one
     return router, type(router) is TplinkC1200Router
+
+
+def _cmd_login(args, logger):
+    backend = _secure_keyring()
+    account = _keyring_account(args.host, args.username)
+    password = _prompt_password('Router password for {}: '.format(account))
+    if not args.no_verify:
+        router, authorized = _make_router(args, logger, password)
+        if not authorized:
+            router.authorize()
+        try:
+            router.logout()
+        except Exception:
+            pass
+    backend.set_password(KEYRING_SERVICE, account, password)
+    return {'saved': account, 'keyring': type(backend).__name__, 'verified': not args.no_verify}
+
+
+def _cmd_forget(args, logger):
+    account = _keyring_account(args.host, args.username)
+    try:
+        _secure_keyring().delete_password(KEYRING_SERVICE, account)
+    except PasswordDeleteError:
+        raise ClientException('no saved password for {}'.format(account))
+    return {'deleted': account}
 
 
 def _with_router(action: Action):
@@ -331,7 +398,6 @@ def _cmd_ussd(router, args):
 # --- parser -----------------------------------------------------------------------
 
 def _add_connection_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument('--password', '-p', help='local router password (default: $TPLINK_PASSWORD or prompt)')
     p.add_argument('--username', '-u', default=os.environ.get('TPLINK_USERNAME', 'admin'),
                    help='router username (default: $TPLINK_USERNAME or admin)')
     sel = p.add_mutually_exclusive_group()
@@ -425,6 +491,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_clients, needs_host=False)
     p = sub.add_parser('discover', help='fingerprint the router without logging in')
     p.set_defaults(func=_cmd_discover, needs_host=True)
+
+    p = sub.add_parser('login', help='check the router password and save it in the OS keyring',
+                       description='Prompt for the router password, check it with one login, then save it in '
+                                   'the OS keyring for this host and username.')
+    _add_connection_args(p)
+    p.add_argument('--no-verify', action='store_true', help='save without logging in to the router first')
+    p.set_defaults(func=_cmd_login, needs_host=True)
+    p = sub.add_parser('forget', help='delete the saved password from the OS keyring')
+    p.add_argument('--username', '-u', default=os.environ.get('TPLINK_USERNAME', 'admin'),
+                   help='router username (default: $TPLINK_USERNAME or admin)')
+    p.set_defaults(func=_cmd_forget, needs_host=True)
 
     _add(sub, 'detect', 'log in and show the chosen client and firmware', _cmd_detect)
     for name, help_text, method in READ_COMMANDS:
@@ -577,6 +654,9 @@ def main(argv: list[str] | None = None) -> int:
                             format='%(levelname)s %(name)s: %(message)s', stream=sys.stderr)
         logger = logging.getLogger(PROG)
 
+    if 'TPLINK_PASSWORD' in os.environ:
+        print('warning: TPLINK_PASSWORD is ignored; the password comes only from the OS keyring '
+              '(`{} login`) or a prompt'.format(PROG), file=sys.stderr)
     if args.needs_host and not args.host:
         parser.error('--host is required (or set TPLINK_HOST)')
 
@@ -586,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
     except NotImplementedError:
         print('error: `{}` is not supported by this router client'.format(command), file=sys.stderr)
         return 2
-    except (ClientException, DetectionError, RequestException, ValueError) as e:
+    except (ClientException, DetectionError, RequestException, KeyringError, ValueError) as e:
         print('error: {}'.format(e), file=sys.stderr)
         return 1
     except KeyboardInterrupt:

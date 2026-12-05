@@ -19,8 +19,8 @@ uv tool install tplinkrouterc6u
 
 ```bash
 export TPLINK_HOST=http://192.168.0.1   # or --host / -H
-export TPLINK_PASSWORD=password         # or --password / -p; prompts when omitted
 
+tplinkrouterc6u login                    # prompt for the password, check it, save it in the OS keyring
 tplinkrouterc6u discover                 # fingerprint without logging in
 tplinkrouterc6u detect                   # log in, print the chosen client + firmware
 tplinkrouterc6u status                   # status and connected devices
@@ -31,17 +31,34 @@ tplinkrouterc6u port-forward add web 8080 80 192.168.0.50 --protocol tcp
 tplinkrouterc6u status --client TplinkRouterSG   # skip auto-detection
 tplinkrouterc6u status --safe                    # passive detection, single login attempt
 tplinkrouterc6u status | jq '.devices[].hostname'
+tplinkrouterc6u forget                   # delete the saved password
 ```
+
+**Password.** The CLI reads the router password only from the OS keyring (GNOME Keyring / KWallet via Secret
+Service on Linux, Keychain on macOS, Credential Manager on Windows), through the
+[keyring](https://pypi.org/project/keyring/) package. There is no `--password` option, and `TPLINK_PASSWORD` is
+ignored, so the password never appears in shell history, the process list or the environment.
+- `tplinkrouterc6u login [-u USER] [--client C | --safe] [--no-verify]` asks for the password at a hidden prompt,
+  logs in once to check it (skip with `--no-verify`), and saves it under service `tplinkrouterc6u`, account
+  `USER@HOST` (e.g. `admin@192.168.0.1`; `http://` and `https://` share the entry). A wrong password is not saved.
+- Other commands look up that entry. If there is none, they ask at a hidden prompt (terminal only) without
+  saving it; in scripts and cron jobs, run `login` first.
+- `tplinkrouterc6u forget [-u USER]` deletes the entry.
+- If only an insecure keyring is available (none at all, or a plaintext file backend), the CLI refuses to run.
+  On a headless Linux server, install and unlock a Secret Service keyring (e.g. `gnome-keyring`).
+
+For the rest of the session's traffic, turn on "Local Management via HTTPS" in the router and use
+`-H https://…` (add `-k` for the router's self-signed certificate).
 
 **Options.** Before the command: `--host/-H` (`$TPLINK_HOST`), `--insecure/-k` (skip HTTPS certificate check),
 `--timeout` (seconds, default 30), `-v`/`-vv` (logs to stderr), `--version`.
-After any command that logs in: `--password/-p` (`$TPLINK_PASSWORD`, otherwise prompted), `--username/-u`
-(`$TPLINK_USERNAME`, default `admin`), and either `--client <Class>` (see `clients`) or `--safe`
-(uses `get_client_safe()`). The default is auto-detection via `get_client()`.
+After any command that logs in: `--username/-u` (`$TPLINK_USERNAME`, default `admin`), and either
+`--client <Class>` (see `clients`) or `--safe` (uses `get_client_safe()`). The default is auto-detection via
+`get_client()`.
 
 **Output.** Results are JSON on stdout. Commands that change something print `{"ok": true}` or the new state.
 The CLI always logs out at the end, since the router allows only one session.
-Exit codes: `0` success, `1` connection/login/router error, `2` the router client does not support the command,
+Exit codes: `0` success, `1` connection/login/router/keyring error, `2` the router client does not support the command,
 `130` interrupted.
 
 Not every router supports every command: each one calls the library method listed below and exits with `2`
@@ -50,6 +67,8 @@ when the detected client does not have it. On/off commands show the current stat
 | Command | What it does | Library method |
 |---|---|---|
 | **General** | | |
+| `login` | Check the password and save it in the OS keyring | `authorize()` |
+| `forget` | Delete the saved password | — |
 | `clients` | List client classes for `--client` (no login) | `get_clients()` |
 | `discover` | Fingerprint the router without credentials | `discover()` |
 | `detect` | Show the chosen client class and firmware | `get_firmware()` |
@@ -142,6 +161,7 @@ when the detected client does not have it. On/off commands show the current stat
  - [requests](https://pypi.org/project/requests/)
  - [pycryptodome](https://pypi.org/project/pycryptodome/)
  - [macaddress](https://pypi.org/project/macaddress/)
+ - [keyring](https://pypi.org/project/keyring/) (CLI password storage)
 
 ## Usage
 - Enter the host & credentials used to log in to your router management page. Username is `admin` by default. But you may pass username as third parameter. Some routers have default username - `user`
